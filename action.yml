@@ -1,0 +1,57 @@
+name: 'ProbeScale Zero-Intrusion Release Gate'
+description: '100% read-only external CI gate catching Soft-404 leaks, accidental noindex, AI-bot blocks, invalid llms.txt & MCP schema breaks before merge or after deploy.'
+branding:
+  icon: 'shield'
+  color: 'teal'
+
+inputs:
+  api-key:
+    description: 'Scoped ProbeScale API key (write scope for gate recording)'
+    required: true
+  project-slug:
+    description: 'ProbeScale project slug (e.g. acme-web)'
+    required: true
+  url:
+    description: 'Primary Preview URL (e.g. https://pr-42.site.pages.dev) or production URL to probe externally'
+    required: false
+  urls:
+    description: 'Optional comma- or newline-separated list of up to 5 URLs or paths (relative to url origin) to check in one gate'
+    required: false
+  mode:
+    description: 'Gate mode: preview (isolated, never mutates production monitors) or production'
+    required: false
+    default: 'preview'
+  api-base:
+    description: 'ProbeScale API base URL'
+    required: false
+    default: 'https://api.probescale.com'
+  fail-on:
+    description: 'Comma-separated blocking rule IDs (soft-404,accidental-noindex,ai-bot-block,llms-txt-fake-html,canonical-mismatch,empty-ssr,http-error,mcp-breaking,csp-hash-mismatch,payload-bloat,cache-bypass,browser-runtime-error)'
+    required: false
+    default: 'soft-404,accidental-noindex,ai-bot-block,llms-txt-fake-html,empty-ssr,http-error,mcp-breaking,csp-hash-mismatch'
+  browser-check:
+    description: 'Run optional headless Chromium runtime error & hydration check (2 credits/URL, max 3 URLs)'
+    required: false
+    default: 'false'
+  comment-pr:
+    description: 'Post or update a clean ProbeScale audit comment on the PR using the local GITHUB_TOKEN (zero repo write access granted to ProbeScale)'
+    required: false
+    default: 'true'
+  github-token:
+    description: 'Local GitHub Actions token for optional PR comment posting (never sent to ProbeScale)'
+    required: false
+    default: ''
+
+outputs:
+  verdict:
+    description: 'Gate verdict: passed, warn, or failed'
+  gate-id:
+    description: 'Deterministic ProbeScale Release Gate ID'
+  checks-failed:
+    description: 'Number of failed checks'
+  blocking-count:
+    description: 'Number of blocking rule regressions'
+
+runs:
+  using: 'node20'
+  main: 'index.mjs'
