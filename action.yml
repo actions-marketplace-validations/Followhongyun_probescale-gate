@@ -1,8 +1,9 @@
 name: 'ProbeScale Zero-Intrusion Release Gate'
-description: '100% read-only external CI gate catching Soft-404 leaks, accidental noindex, AI-bot blocks, invalid llms.txt & MCP schema breaks before merge or after deploy.'
+author: 'ProbeScale Studio'
+description: 'Read-only CI release gate catching Soft-404s, accidental noindex, AI-bot blocks, CSP drift & MCP breaks before merge.'
 branding:
   icon: 'shield'
-  color: 'teal'
+  color: 'green'
 
 inputs:
   api-key:
