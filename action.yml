@@ -34,6 +34,14 @@ inputs:
     description: 'Run optional headless Chromium runtime error & hydration check (2 credits/URL, max 3 URLs)'
     required: false
     default: 'false'
+  strict:
+    description: 'Strict mode: block when any check is unknown or unverified (unknown_count > 0 or unverified_count > 0); defaults to true in production mode'
+    required: false
+    default: ''
+  fail-on-unknown:
+    description: 'Exit non-zero when verdict is unknown or unknown_count/unverified_count > 0 (defaults to true when strict or mode is preview/production; set to false to allow unknown checks)'
+    required: false
+    default: ''
   comment-pr:
     description: 'Post or update a clean ProbeScale audit comment on the PR using the local GITHUB_TOKEN (zero repo write access granted to ProbeScale)'
     required: false
@@ -45,11 +53,17 @@ inputs:
 
 outputs:
   verdict:
-    description: 'Gate verdict: passed, warn, or failed'
+    description: 'Effective gate verdict: passed, warn, unknown, or failed'
   gate-id:
     description: 'Deterministic ProbeScale Release Gate ID'
   checks-failed:
     description: 'Number of failed checks'
+  checks-unknown:
+    description: 'Number of unknown/inconclusive checks'
+  unknown-count:
+    description: 'Number of unknown checks'
+  unverified-count:
+    description: 'Number of unverified checks'
   blocking-count:
     description: 'Number of blocking rule regressions'
 
