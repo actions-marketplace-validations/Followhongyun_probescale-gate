@@ -9,6 +9,7 @@
  */
 
 import { appendFileSync, readFileSync } from 'node:fs'
+import { pathToFileURL } from 'node:url'
 
 function getInput(name, fallback = '') {
   const key = `INPUT_${name.replace(/[^a-zA-Z0-9_]/g, '_').toUpperCase()}`
@@ -84,7 +85,80 @@ async function upsertPrComment(githubToken, prNumber, projectSlug, body) {
   }
 }
 
-async function main() {
+export function resolveActionFailOnUnknown(opts = {}) {
+  const raw =
+    typeof opts.rawFailOnUnknown === 'string' ? opts.rawFailOnUnknown.trim().toLowerCase() : ''
+  if (raw === 'false' || raw === '0' || raw === 'no') return false
+  if (raw === 'true' || raw === '1' || raw === 'yes') return true
+  if (typeof opts.failOnUnknown === 'boolean') return opts.failOnUnknown
+  const mode = typeof opts.mode === 'string' ? opts.mode.trim().toLowerCase() : ''
+  const strict =
+    opts.strict === true ||
+    (typeof opts.strict === 'string' && opts.strict.trim().toLowerCase() === 'true')
+  if (strict || mode === 'production' || mode === 'preview' || mode === 'strict') {
+    return true
+  }
+  return false
+}
+
+export function evaluateActionGateResult(gate, opts = {}) {
+  const safeGate = gate && typeof gate === 'object' ? gate : {}
+  const rawVerdict = typeof safeGate.verdict === 'string' ? safeGate.verdict.trim().toLowerCase() : ''
+  const verdict =
+    rawVerdict === 'passed' || rawVerdict === 'warn' || rawVerdict === 'unknown' || rawVerdict === 'failed'
+      ? rawVerdict
+      : safeGate.status === 'failed'
+        ? 'failed'
+        : safeGate.status === 'passed'
+          ? 'passed'
+          : 'unknown'
+  const blocking = Array.isArray(safeGate.blocking_failures) ? safeGate.blocking_failures : []
+  const warnings = Array.isArray(safeGate.warnings) ? safeGate.warnings : []
+  const unknownChecks = Array.isArray(safeGate.unknown_checks) ? safeGate.unknown_checks : []
+  const checksFailed = typeof safeGate.checks_failed === 'number' ? safeGate.checks_failed : blocking.length
+  const checksUnknown =
+    typeof safeGate.unknown_count === 'number'
+      ? safeGate.unknown_count
+      : typeof safeGate.checks_unknown === 'number'
+        ? safeGate.checks_unknown
+        : unknownChecks.length
+  const unverifiedCount =
+    typeof safeGate.unverified_count === 'number' ? safeGate.unverified_count : checksUnknown
+  const failOnUnknown = resolveActionFailOnUnknown(opts)
+
+  const blockedByUnknown =
+    (verdict === 'unknown' || checksUnknown > 0 || unverifiedCount > 0) && failOnUnknown
+  let commentMarkdown = safeGate.pr_comment_markdown || ''
+  if (!commentMarkdown && (verdict === 'unknown' || blockedByUnknown)) {
+    const slug = safeGate.project_slug || opts.projectSlug || 'site'
+    commentMarkdown = [
+      `<!-- probescale-release-gate:${slug} -->`,
+      `### ⚠️ ProbeScale Release Gate Inconclusive (Unknown / Unverified Checks)`,
+      '',
+      `${safeGate.summary || 'One or more required checks were unreachable or unverified. This release is NOT verified green.'}`,
+    ].join('\n')
+  }
+
+  const effectiveVerdict = verdict === 'failed' || blockedByUnknown ? 'failed' : verdict
+  const exitCode = effectiveVerdict === 'failed' ? 1 : 0
+  return {
+    verdict,
+    effectiveVerdict,
+    failOnUnknown,
+    blockedByUnknown,
+    blocking,
+    warnings,
+    unknownChecks,
+    checksFailed,
+    checksUnknown,
+    unknownCount: checksUnknown,
+    unverifiedCount,
+    commentMarkdown,
+    exitCode,
+  }
+}
+
+export async function main() {
   const apiKey = getInput('api-key')
   const projectSlug = getInput('project-slug')
   const targetUrl = getInput('url')
@@ -138,6 +212,11 @@ async function main() {
   const branch = process.env.GITHUB_HEAD_REF || process.env.GITHUB_REF_NAME || ''
   const prNumber = detectPrNumber()
 
+  const rawStrict = getInput('strict', '')
+  const strict = rawStrict ? rawStrict.toLowerCase() === 'true' : mode === 'production' || mode === 'strict'
+  const rawFailOnUnknown = getInput('fail-on-unknown', '')
+  const failOnUnknown = resolveActionFailOnUnknown({ rawFailOnUnknown, mode, strict })
+
   const payload = {
     project_slug: projectSlug,
     git_sha: gitSha,
@@ -150,7 +229,7 @@ async function main() {
     browser_check: browserCheck,
     fail_on: failOn,
     trigger_source: 'action',
-    strict: false,
+    strict,
   }
 
   console.log(
@@ -174,23 +253,63 @@ async function main() {
   }
 
   const gate = data?.gate || {}
-  const verdict = gate.verdict || (gate.status === 'passed' ? 'passed' : 'failed')
-  const blocking = Array.isArray(gate.blocking_failures) ? gate.blocking_failures : []
-  const warnings = Array.isArray(gate.warnings) ? gate.warnings : []
+  const outcome = evaluateActionGateResult(gate, {
+    rawFailOnUnknown,
+    failOnUnknown,
+    mode,
+    strict,
+    projectSlug,
+  })
+  const {
+    verdict,
+    effectiveVerdict,
+    blockedByUnknown,
+    blocking,
+    warnings,
+    unknownChecks,
+    checksFailed,
+    checksUnknown,
+    unverifiedCount,
+    commentMarkdown,
+    exitCode,
+  } = outcome
 
-  setOutput('verdict', verdict)
+  setOutput('verdict', effectiveVerdict)
   setOutput('gate-id', gate.id || '')
-  setOutput('checks-failed', gate.checks_failed ?? 0)
+  setOutput('checks-failed', checksFailed)
+  setOutput('checks-unknown', checksUnknown)
+  setOutput('unknown-count', checksUnknown)
+  setOutput('unverified-count', unverifiedCount)
   setOutput('blocking-count', blocking.length)
 
-  if (gate.pr_comment_markdown) {
-    appendSummary(gate.pr_comment_markdown)
+  if (commentMarkdown) {
+    appendSummary(commentMarkdown)
     if (commentPr && prNumber && githubToken) {
-      await upsertPrComment(githubToken, prNumber, projectSlug, gate.pr_comment_markdown)
+      await upsertPrComment(githubToken, prNumber, projectSlug, commentMarkdown)
     }
   }
 
-  console.log(`[probescale-gate] Verdict: ${verdict.toUpperCase()} — ${gate.summary || ''}`)
+  if (verdict === 'unknown') {
+    console.log(
+      `[probescale-gate] Verdict: UNKNOWN (NOT verified passed) — ${gate.summary || 'one or more required checks were unreachable or inconclusive'}`,
+    )
+    console.log(
+      `::warning::ProbeScale Release Gate returned UNKNOWN (${checksUnknown} inconclusive check(s), ${unverifiedCount} unverified) — release is NOT verified green.`,
+    )
+  } else if (blockedByUnknown && verdict !== 'failed') {
+    console.log(
+      `[probescale-gate] Verdict: ${verdict.toUpperCase()} -> BLOCKED in strict/fail-on-unknown mode (${checksUnknown} unknown, ${unverifiedCount} unverified)`,
+    )
+    console.log(
+      `::error::ProbeScale Release Gate blocked in strict/fail-on-unknown mode (${checksUnknown} unknown check(s), ${unverifiedCount} unverified check(s)).`,
+    )
+  } else {
+    console.log(`[probescale-gate] Verdict: ${verdict.toUpperCase()} — ${gate.summary || ''}`)
+  }
+
+  for (const u of unknownChecks) {
+    console.log(`::warning::[unknown/${u.rule_id}] ${u.summary} (${u.url || primaryUrl}) — ${u.evidence || ''}`)
+  }
   for (const w of warnings) {
     console.log(`::warning::[${w.rule_id}] ${w.summary} (${w.url})`)
   }
@@ -198,12 +317,16 @@ async function main() {
     console.log(`::error::[${b.rule_id}] ${b.summary} (${b.url}) — ${b.evidence}`)
   }
 
-  if (verdict === 'failed') {
-    process.exit(1)
+  if (exitCode !== 0) {
+    process.exit(exitCode)
   }
 }
 
-main().catch((err) => {
-  console.error(`::error::ProbeScale Release Gate crashed: ${err?.message || err}`)
-  process.exit(1)
-})
+const isEntrypoint =
+  typeof process.argv[1] === 'string' && import.meta.url === pathToFileURL(process.argv[1]).href
+if (isEntrypoint) {
+  main().catch((err) => {
+    console.error(`::error::ProbeScale Release Gate crashed: ${err?.message || err}`)
+    process.exit(1)
+  })
+}
